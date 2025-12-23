@@ -1,0 +1,124 @@
+#!/bin/sh
+# native FreeBSD / pfSense script
+# Copyright (C) 2025 Franck Bailliet
+# OutSider.Ovh
+# francesco@outsider.ovh
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+CONF_FILE="/root/.ipv6_pfSense.conf"
+
+echo "=== Config IPv6 OVH/pfSense NO DHCP ==="
+
+echo -n "Tape ton préfixe OVH: "
+read INPUT
+echo "DEBUG: INPUT='$INPUT'"
+
+if [[ -z "$INPUT" ]]; then
+    echo "❌ INPUT vide"; exit 1
+fi
+
+if [[ ! "$INPUT" =~ [0-9a-fA-F:] ]]; then
+    echo "❌ Pas de chiffres/hexas/colonnes"; exit 1
+fi
+
+BASE56="${INPUT%/56*}"
+OVH56="${BASE56}::/56"
+echo "✅ Préfixe: $OVH56"
+
+# Génération 7 préfixes UNIQUES dans /56
+declare -A PREFIXES
+USED=()
+generate_nibble() {
+    while [[ ${#USED[@]} -lt 7 ]]; do
+        nibble=$(printf "%04x" $(( 0x0001 + (RANDOM % 0xfffe) )))
+        if [[ ! " ${USED[*]} " =~ " $nibble " ]]; then
+            USED+=("$nibble")
+            echo "$nibble"
+            return
+        fi
+    done
+}
+
+# DNS IPv4 CONFIG
+echo "DNS IPv4 par défaut ? (o/n): \c"
+read DNS_DEFAULT
+if [ "$DNS_DEFAULT" = "o" ] || [ "$DNS_DEFAULT" = "O" ]; then
+    DNS1="8.8.8.8"
+    DNS2="1.1.1.1"
+    DNS3="208.67.222.222"
+    echo "✅ DNS Default: $DNS1 $DNS2 $DNS3"
+else
+    echo "DNS1: \c"; read DNS1
+    echo "DNS2: \c"; read DNS2
+    echo "DNS3: \c"; read DNS3
+    echo "✅ DNS Custom: $DNS1 $DNS2 $DNS3"
+fi
+
+echo ""
+echo "14) System → General → DNS Servers:"
+echo "   $DNS1"
+echo "   $DNS2"
+echo "   $DNS3"
+
+
+# 7x NIBBLES uniques → BASE56:nibble::
+WAN_PfSense=$(generate_nibble)
+LAN_PfSense=$(generate_nibble)
+OPT1_PfSense=$(generate_nibble)
+OPT2_PfSense=$(generate_nibble)
+OPT3_PfSense=$(generate_nibble)
+WIFI_PfSense=$(generate_nibble)
+OPT4_PfSense=$(generate_nibble)  # LAN5=OPT4
+
+# SAUVEGARDE propre
+cat > "$CONF_FILE" << SAVE
+# pfSense IPv6 OVH NO DHCP - $(date)
+OVH56=$OVH56
+BASE56=$BASE56
+WAN_PfSense=$WAN_PfSense
+LAN_PfSense=$LAN_PfSense
+OPT1_PfSense=$OPT1_PfSense
+OPT2_PfSense=$OPT2_PfSense
+OPT3_PfSense=$OPT3_PfSense
+WIFI_PfSense=$WIFI_PfSense
+OPT4_PfSense=$OPT4_PfSense
+SAVE
+
+echo "✅ $CONF_FILE généré !"
+
+# AFFICHAGE pfSense config
+source "$CONF_FILE"
+echo ""
+echo "=== pfSense 6 LANs WiFi OVH (NO DHCP - SLAAC ONLY) ==="
+printf "WAN   : %s:%s::1/64\n" "$BASE56" "$WAN_PfSense"
+printf "LAN   : %s:%s::1/64 (PME)\n" "$BASE56" "$LAN_PfSense"
+printf "OPT1  : %s:%s::1/64 (Assos)\n" "$BASE56" "$OPT1_PfSense"
+printf "OPT2  : %s:%s::1/64 (Guest)\n" "$BASE56" "$OPT2_PfSense"
+printf "OPT3  : %s:%s::1/64 (IoT)\n" "$BASE56" "$OPT3_PfSense"
+printf "WIFI  : %s:%s::1/64 (WiFi)\n" "$BASE56" "$WIFI_PfSense"
+printf "OPT4  : %s:%s::1/64 (Home)\n" "$BASE56" "$OPT4_PfSense"
+
+echo ""
+echo "🔥 COPIE-COLLÉ CONSOLE pfSense (NO DHCP):"
+echo "1) Assign Interfaces → WAN IPv6 Static → ${BASE56}:${WAN_PfSense}::1 /64"
+echo "   LAN → ${BASE56}:${LAN_PfSense}::1 /64"
+echo "   OPT1 → ${BASE56}:${OPT1_PfSense}::1 /64"
+echo "   OPT2 → ${BASE56}:${OPT2_PfSense}::1 /64"
+echo "   OPT3 → ${BASE56}:${OPT3_PfSense}::1 /64"
+echo "   OPT4 → ${BASE56}:${WIFI_PfSense}::1 /64"
+echo ""
+echo "14) Services → DHCPv6 → TOUS → DISABLE (SLAAC ONLY)"
+echo "8) Firewall → Rules → Pass LAN net → Any (tous LANs)"
+echo "TEST: ping6 ipv6.google.com"
